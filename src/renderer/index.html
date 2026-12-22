@@ -54,19 +54,11 @@
 
       <div class="hud hud-layers">
         <label class="switch follow" title="Переключать карту и выходы ЧВК/Диких, когда игра загружает рейд"><input type="checkbox" id="mapFollow" checked><span></span>Следовать за игрой</label>
-        <div class="chips" id="layerChips">
-          <button data-layer="quests" class="chip on" title="Точки активных квестов">Задачи</button>
-          <button data-layer="avail" class="chip" title="Точки квестов, которые можно взять">Можно взять</button>
-          <button data-layer="pmc" class="chip on">Выходы ЧВК</button>
-          <button data-layer="scav" class="chip">Выходы Диких</button>
-          <button data-layer="transits" class="chip on">Переходы</button>
-          <button data-layer="spawnPmc" class="chip" title="Точки появления ЧВК">Спавн ЧВК</button>
-          <button data-layer="spawnScav" class="chip" title="Точки появления Диких">Спавн Диких</button>
-          <button data-layer="bosses" class="chip on" title="Где появляются боссы и с каким шансом">Боссы</button>
-          <button data-layer="locks" class="chip" title="Все запертые двери">Двери</button>
-          <button data-layer="labels" class="chip on" title="Названия мест и выходов">Названия</button>
-        </div>
+        <div class="chips" id="layerChips"></div>
+        <button class="chip more" id="btnLayers" title="Контейнеры, схроны, мины, рубильники, спавны и остальное">Все слои</button>
+        <div class="seg" id="modeSeg"><button data-mode="regular">PvP</button><button data-mode="pve">PvE</button></div>
       </div>
+      <div class="layer-panel hidden" id="layerPanel"></div>
 
       <aside class="dock dock-left" id="dockLeft">
         <div class="dock-head">
@@ -76,7 +68,9 @@
         <div class="tabs" id="briefTabs">
           <button data-brief="bring" class="on">Взять <em id="bringCount"></em></button>
           <button data-brief="exits">Выходы</button>
+          <button data-brief="loot">Лут</button>
         </div>
+        <div class="lsearch hidden" id="lootSearchBox"><input id="lootSearch" class="field" type="search" placeholder="Предмет на этой карте…" autocomplete="off"></div>
         <div class="dock-body" id="briefBody"></div>
       </aside>
       <button class="dock-tab left hidden" data-unfold="dockLeft">Брифинг</button>
@@ -227,6 +221,7 @@
         <div class="kv"><span>Компактная панель</span><input id="hkCompact" class="field hk"></div>
         <div class="kv"><span>Открыть карту</span><input id="hkMap" class="field hk"></div>
         <div class="kv"><span>Открыть досье</span><input id="hkQuests" class="field hk"></div>
+        <div class="kv"><span>Поиск цены предмета</span><input id="hkPrice" class="field hk"></div>
         <p class="note">Кликни в поле и нажми сочетание. Клавиши регистрируются в Windows и в игру не передаются.</p>
         <div class="btnrow"><button class="btn accent" id="sHkSave">Применить клавиши</button></div>
 

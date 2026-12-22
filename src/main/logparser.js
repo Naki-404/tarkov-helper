@@ -62,9 +62,11 @@ function parseBodyJson(entry) {
 const SCENE_PRESET_MAP = {
   factory_day: 'factory4_day',
   factory_night: 'factory4_night',
+  factory_event: 'factory4_day',
   customs: 'bigmap',
   bigmap: 'bigmap',
   rezerv: 'RezervBase',
+  rezerv_base: 'RezervBase', // так сцена называется в самих логах
   rezervbase: 'RezervBase',
   reserve: 'RezervBase',
   city: 'TarkovStreets',
@@ -74,6 +76,11 @@ const SCENE_PRESET_MAP = {
   sandbox_high: 'Sandbox_high',
   groundzero: 'Sandbox',
   laboratory: 'laboratory',
+  laboratory_event: 'laboratory',
+  laboratory_dark: 'laboratory_dark',
+  sandbox_start: 'Sandbox_start',
+  terminal: 'Terminal',
+  icebreaker: 'Icebreaker',
   shoreline: 'Shoreline',
   woods: 'Woods',
   interchange: 'Interchange',

@@ -1,8 +1,9 @@
-import { TarkovMap, ICON, questPin, glyphIcon } from './map.js';
+import { TarkovMap, ICON, SPOT_ICON, SPOT_COLOR, questPin, glyphIcon } from './map.js';
+import { needMap, hasLoot, spotsOf, lootPoints, lootListHtml, lootCardHtml } from './loot.js';
 import {
   S, idx, idOf, MONEY, ST_LABEL, RAID_LABEL, indexData, item, trader, statusOf, statusInfo, isTracked, objCount, objProgress, objDone, taskPct,
   mapByLogId, defFor, selectableMaps, sameMapIds, taskOnMap, objOnMap, objHere, mapNames, hasMapPoints, byTrader, objText, objItems, prereqChain,
-  raidGroups, bringList, built, owned, maxLevel, stationState, neededItems,
+  raidGroups, bringList, bestPrice, built, owned, maxLevel, stationState, neededItems,
 } from './store.js';
 
 const api = window.api;
@@ -18,6 +19,7 @@ const ui = {
   view: 'raid', raidMap: null, follow: true, brief: 'bring', fold: [], collapsed: ['anywhere', 'avail'],
   qStatus: 'active', qTrader: '', qMap: '', qSearch: '', qKappa: false, qLk: false, qSort: 'trader', qSel: null,
   station: null, iQuest: 'active', iHide: 'next', iFir: false, iHideDone: true, iSearch: '', compact: false,
+  lootTag: 'need', lootSel: [], lootNeed: true,
 };
 try { Object.assign(ui, JSON.parse(localStorage.getItem('ui2') || '{}')); } catch {}
 const saveUi = debounce(() => { try { localStorage.setItem('ui2', JSON.stringify(ui)); } catch {} }, 200);
@@ -55,6 +57,9 @@ tmap.onFloor = syncFloorButtons;
 let loadedMapId = null;
 let pointsSig = '';
 let locksSig = '';
+let lootSig = '';
+let pendingFocus = null; // показать точку, как только карта для неё нарисована
+const redrawAll = () => { pointsSig = locksSig = lootSig = ''; };
 
 function toast(text) {
   const el = document.createElement('div');
@@ -82,7 +87,7 @@ let unloadTimer = null;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     unloadTimer = setTimeout(() => {
-      tmap.destroy(); loadedMapId = null; pointsSig = locksSig = '';
+      tmap.destroy(); loadedMapId = null; redrawAll();
       $('#peekImg').removeAttribute('src'); $('#lbImg').removeAttribute('src');
     }, 60000);
   } else {
@@ -123,7 +128,8 @@ document.addEventListener('keydown', (e) => {
   if (e.ctrlKey && e.code === 'KeyK') { e.preventDefault(); openPalette(); return; }
   if (e.ctrlKey && e.code === 'KeyF') { e.preventDefault(); if (ui.view === 'stash') $('#iSearch').focus(); else { setView('dossier'); setTimeout(() => $('#qSearch').focus(), 30); } return; }
   if (e.key === 'Escape') {
-    if (!$('#palette').classList.contains('hidden')) { closePalette(); return; }
+    if (!$('#palette').classList.contains('hidden')) { closePalette(true); return; }
+    if (!$('#layerPanel').classList.contains('hidden')) { $('#layerPanel').classList.add('hidden'); return; }
     if (!$('#onboard').classList.contains('hidden')) { closeOnboarding(); return; }
     if (!$('#settings').classList.contains('hidden')) { $('#settings').classList.add('hidden'); return; }
     if (typing) { document.activeElement.blur(); return; }
@@ -153,7 +159,7 @@ function renderBar() {
   } else {
     const mode = live.mode || s.profile.mode;
     const m = mapByLogId(live.map);
-    $('#tlMain').textContent = RAID_LABEL[live.raidState] || 'в меню';
+    $('#tlMain').textContent = raidClock(live, m) || RAID_LABEL[live.raidState] || 'в меню';
     $('#tlSub').textContent = [mode === 'pve' ? 'PvE' : mode ? 'PvP' : '', live.raidState !== 'idle' && live.raidState !== 'offline' ? m?.name : '', live.raidState === 'inraid' && live.side ? (live.side === 'scav' ? 'за Дикого' : 'за ЧВК') : '', s.profile.effectiveLevel ? `ур. ${s.profile.effectiveLevel}` : ''].filter(Boolean).join(' · ');
     led.classList.add(live.raidState === 'inraid' ? 'live' : live.raidState === 'loading' || live.raidState === 'matching' ? 'busy' : live.raidState === 'offline' ? 'off' : 'ok');
   }
@@ -168,6 +174,20 @@ function renderBar() {
     $('#wsQuestBadge').textContent = a || '';
   }
 }
+// таймер рейда по времени из логов. ЧВК — сколько осталось; Дикий заходит в уже идущий рейд, поэтому для него — сколько прошло
+function raidClock(live, m) {
+  if (live.raidState !== 'inraid' || !live.raidStart) return '';
+  const passed = Math.max(0, Date.now() - live.raidStart) / 1000;
+  const left = live.side !== 'scav' && m?.raidDuration ? m.raidDuration * 60 - passed : null;
+  const v = Math.floor(left == null ? passed : Math.max(0, left));
+  return `${left == null ? 'в рейде' : 'осталось'} ${Math.floor(v / 60)}:${String(v % 60).padStart(2, '0')}`;
+}
+setInterval(() => {
+  const live = S.state?.live;
+  if (document.hidden || live?.raidState !== 'inraid' || !live.logsOk) return;
+  const t = raidClock(live, mapByLogId(live.map));
+  if (t) $('#tlMain').textContent = t;
+}, 1000);
 $('#telemetry').addEventListener('click', () => { if (S.state?.live?.logsOk) setView('summary'); else openSettings(); });
 $('#btnMin').addEventListener('click', () => api.win('min'));
 $('#btnMax').addEventListener('click', () => api.win('max'));
@@ -218,6 +238,7 @@ function wantWiki(ids) {
   const need = ids.filter((id) => !S.wiki.has(id) && !wikiWanted.has(id) && idx.task.get(id)?.wikiLink);
   if (!need.length) return;
   need.forEach((id) => wikiWanted.add(id));
+  setTimeout(() => need.forEach((id) => wikiWanted.delete(id)), 90000); // не скачалось — попробуем ещё раз
   api.prefetchWiki(need).then((list) => { for (const d of list || []) S.wiki.set(d.id, d); if (list?.length) render(); });
 }
 const renderSoon = debounce(() => render(), 120);
@@ -318,7 +339,7 @@ document.addEventListener('click', async (e) => {
   const { act } = el.dataset;
   if (act === 'expand') { const id = el.dataset.task; openTasks.has(id) ? openTasks.delete(id) : openTasks.add(id); render(); return; }
   e.stopPropagation();
-  if (act === 'track') { const on = !isTracked(el.dataset.task); await api.setTracked(el.dataset.task, on); if (on) toast('Закреплено: квест вверху задач, точки на карте — янтарные'); }
+  if (act === 'track') { const on = !isTracked(el.dataset.task); await api.setTracked(el.dataset.task, on); if (on) toast('Закреплено: квест вверху задач, метки на карте со светлым ободком'); }
   if (act === 'obj') await api.toggleObjective(el.dataset.obj, el.dataset.done !== '1');
   if (act === 'cnt') {
     const cur = S.state.profile.counters?.[el.dataset.obj] || 0;
@@ -399,7 +420,8 @@ function renderRaid() {
 
   if (loadedMapId !== ui.raidMap && !ui.compact) {
     loadedMapId = ui.raidMap;
-    pointsSig = locksSig = '';
+    redrawAll();
+    if (ui.lootItem && !hasLoot(ui.raidMap, ui.lootItem)) ui.lootItem = null;
     tmap.style = localStorage.getItem('mapStyle') || 'svg';
     tmap.load(def, m);
     updateFloorUi(0);
@@ -407,7 +429,9 @@ function renderRaid() {
     $('#styleSeg').classList.toggle('hidden', !tmap.hasStyles());
     $$('#styleSeg button').forEach((b) => b.classList.toggle('on', b.dataset.style === tmap.style));
     const pos = S.state.live.position;
-    if (pos && ids.has(mapByLogId(pos.map)?.id)) tmap.setPlayer(pos);
+    if (pos && ids.has(mapByLogId(pos.map)?.id)) tmap.setPlayer(pos, trail);
+    tmap.drawMarks(marksHere());
+    $('#layerPanel').classList.add('hidden');
   }
   $('#mapEmpty').classList.toggle('hidden', !!def);
   if (!def) $('#mapEmpty').innerHTML = '<div><b>Для этой карты нет схемы</b>Выбери другую локацию</div>';
@@ -437,7 +461,11 @@ function renderRaid() {
     }
     const ls = ui.raidMap + [...needKeys].sort().join();
     if (ls !== locksSig) { locksSig = ls; tmap.drawLocks(m?.locks, (id) => ({ name: item(id).n, short: item(id).s, icon: item(id).i, need: needKeys.has(id) })); }
+    const lsig = [ui.raidMap, ui.lootNeed, ...ui.lootSel, ...(ui.lootNeed ? needMap().keys() : [])].join();
+    if (lsig !== lootSig) { lootSig = lsig; tmap.drawLoot(lootPoints(ui.raidMap, ui.lootSel, ui.lootNeed)); }
+    if (pendingFocus && def) { const f = pendingFocus; pendingFocus = null; setTimeout(f, 140); } // после fitBounds новой карты
   }
+  syncMode();
 
   // брифинг
   $('#briefMap').textContent = m?.name || '—';
@@ -450,7 +478,8 @@ function renderRaid() {
   $$('#briefTabs button').forEach((b) => b.classList.toggle('on', b.dataset.brief === ui.brief));
   const bring = bringHtml(bringList(here, ids));
   $('#bringCount').textContent = bring.count || '';
-  setHtml($('#briefBody'), ui.brief === 'bring' ? bring.html : exitsHtml(m));
+  $('#lootSearchBox').classList.toggle('hidden', ui.brief !== 'loot' || !!ui.lootItem);
+  setHtml($('#briefBody'), ui.brief === 'loot' ? lootHtml() : ui.brief === 'exits' ? exitsHtml(m) : bring.html);
 
   // задачи
   $('#taskInfo').textContent = `${m?.name || ''} · на карте ${here.length}${g.tracked.length ? ` · закреплено ${g.tracked.length}` : ''}`;
@@ -520,14 +549,18 @@ function exitsHtml(m) {
   const row = (e, color, note) => {
     const media = tmap.exitMedia(e);
     const img = media?.images?.[0];
-    const req = media?.requirements || note || '';
+    const req = [note, media?.requirements].filter(Boolean).join(' · ');
     return `<div class="exit" data-focus='${esc(JSON.stringify(e.position))}' ${img ? `data-peekimg="${esc(img.thumb)}" data-peekcap="${esc(e.name)}"` : ''} title="Показать на карте"><i style="background:${color}"></i><span>${esc(e.name)}${req ? `<small class="exit-req">${esc(req)}</small>` : ''}</span>${img ? '<i class="ic ic-cam exit-cam"></i>' : ''}</div>`;
   };
+  const needSwitch = (e) => {
+    const names = [...new Set((e.switches || []).map((id) => m.spots?.switches.find((s) => s.id === id)?.name).filter(Boolean))];
+    return names.length ? `включить: ${names.join(', ')}` : e.switch ? 'нужен рубильник' : '';
+  };
   const sec = (title, list, color, note) => (list.length ? `<div class="grp static">${title} · ${list.length}</div>` + list.map((e) => row(e, color, note?.(e))).join('') : '');
-  return sec('ЧВК', by('pmc'), 'var(--ok)', (e) => (e.switch ? 'рубильник' : '')) + sec('Общие', by('shared'), 'var(--shared)', (e) => (e.switch ? 'рубильник' : ''))
-    + sec('Дикие', by('scav'), 'var(--scav)') + sec('Переходы', (m.transits || []).map((e) => ({ ...e, name: e.description })), 'var(--text)') || '<div class="empty">Нет данных о выходах</div>';
+  return sec('ЧВК', by('pmc'), 'var(--ok)', needSwitch) + sec('Общие', by('shared'), 'var(--shared)', needSwitch)
+    + sec('Дикие', by('scav'), 'var(--scav)', needSwitch) + sec('Переходы', (m.transits || []).map((e) => ({ ...e, name: e.description })), 'var(--text)') || '<div class="empty">Нет данных о выходах</div>';
 }
-$('#briefBody').addEventListener('click', (e) => { const r = e.target.closest('[data-focus]'); if (r) tmap.focusPoint(JSON.parse(r.dataset.focus)); });
+$('#briefBody').addEventListener('click', (e) => { if (ui.brief === 'loot') { lootClick(e); return; } const r = e.target.closest('[data-focus]'); if (r) tmap.focusPoint(JSON.parse(r.dataset.focus)); });
 $$('#briefTabs button').forEach((b) => b.addEventListener('click', () => { ui.brief = b.dataset.brief; saveUi(); render(); }));
 $$('[data-fold]').forEach((b) => b.addEventListener('click', () => { ui.fold = [...new Set([...ui.fold, b.dataset.fold])]; saveUi(); render(); setTimeout(() => tmap.map?.invalidateSize(), 30); }));
 $$('[data-unfold]').forEach((b) => b.addEventListener('click', () => { ui.fold = ui.fold.filter((x) => x !== b.dataset.unfold); saveUi(); render(); }));
@@ -547,17 +580,115 @@ $$('#styleSeg button').forEach((b) => b.addEventListener('click', () => {
   updateFloorUi(tmap.buildings.length);
   $$('#styleSeg button').forEach((x) => x.classList.toggle('on', x === b));
 }));
-$$('#layerChips .chip').forEach((b) => {
-  const saved = localStorage.getItem('layer-' + b.dataset.layer);
-  if (saved != null) b.classList.toggle('on', saved === '1');
-  tmap.layersOn[b.dataset.layer] = b.classList.contains('on');
-  b.addEventListener('click', () => {
-    const on = !b.classList.contains('on');
-    b.classList.toggle('on', on);
-    localStorage.setItem('layer-' + b.dataset.layer, on ? '1' : '0');
-    tmap.setLayer(b.dataset.layer, on);
-  });
+// ---------- слои карты: частые — кнопками над картой, все — в панели «Все слои» ----------
+// [ключ, название, включён по умолчанию, цвет, подсказка]
+const LAYERS = [
+  ['Задания', [['quests', 'Задачи', 1, 'var(--accent)', 'Точки активных квестов'], ['avail', 'Можно взять', 0, 'var(--dim)', 'Точки квестов, которые можно взять']]],
+  ['Выходы', [['pmc', 'Выходы ЧВК', 1, 'var(--ok)'], ['scav', 'Выходы Диких', 0, 'var(--scav)'], ['transits', 'Переходы', 1, 'var(--text)', 'Переходы на другие карты'], ['switches', 'Рубильники', 0, SPOT_COLOR.switches, 'Рубильники и что они открывают']]],
+  ['Угрозы', [['bosses', 'Боссы', 1, 'var(--bad)', 'Где появляются боссы и с каким шансом'], ['spawnPmc', 'Спавн ЧВК', 0, 'var(--ok)'], ['spawnScav', 'Спавн Диких', 0, 'var(--scav)'], ['snipers', 'Снайперы', 0, SPOT_COLOR.snipers], ['mines', 'Мины', 0, SPOT_COLOR.mines, 'Минные поля']]],
+  ['Лут', [['loot', 'Предметы', 1, SPOT_COLOR.loot, 'Нужные и отмеченные предметы, список во вкладке «Лут»'], ['c-stash', 'Схроны', 0, SPOT_COLOR['c-stash'], 'Закопанные ящики и бочки'], ['c-safe', 'Сейфы и кассы', 0, SPOT_COLOR['c-safe']], ['c-weapon', 'Оружие и патроны', 0, SPOT_COLOR['c-weapon']],
+    ['c-tech', 'Техника', 0, SPOT_COLOR['c-tech'], 'Системные блоки, инструменты, техснабжение'], ['c-med', 'Медицина', 0, SPOT_COLOR['c-med']], ['c-bag', 'Сумки', 0, SPOT_COLOR['c-bag'], 'Спортивные сумки и чемоданы'], ['c-clothes', 'Куртки и ящики', 0, SPOT_COLOR['c-clothes'], 'Здесь чаще всего лежат ключи'], ['c-body', 'Тела', 0, SPOT_COLOR['c-body']], ['c-crate', 'Прочие ящики', 0, SPOT_COLOR['c-crate']]]],
+  ['Прочее', [['locks', 'Двери', 0, 'var(--warn)', 'Все запертые двери'], ['guns', 'Пулемёты и АГС', 0, SPOT_COLOR.guns], ['btr', 'Остановки БТР', 0, SPOT_COLOR.btr], ['marks', 'Свои метки', 1, SPOT_COLOR.marks, 'Правый клик по карте ставит метку'], ['labels', 'Названия', 1, 'var(--text)', 'Названия мест и выходов']]],
+];
+const ALL_LAYERS = LAYERS.flatMap(([, l]) => l);
+const QUICK = ['quests', 'pmc', 'scav', 'loot', 'c-stash', 'bosses'];
+for (const [k, , def] of ALL_LAYERS) { const saved = localStorage.getItem('layer-' + k); tmap.layersOn[k] = saved != null ? saved === '1' : !!def; }
+const layerBtn = ([k, name, , color, hint], count) => `<button class="chip${tmap.layersOn[k] ? ' on' : ''}${count === 0 ? ' zero' : ''}" data-layer="${k}" style="--c:${color}" aria-pressed="${tmap.layersOn[k]}"${hint ? ` title="${esc(hint)}"` : ''}>${name}${count ? `<em>${count}</em>` : ''}</button>`;
+$('#layerChips').innerHTML = QUICK.map((k) => layerBtn(ALL_LAYERS.find((l) => l[0] === k))).join('');
+function setLayer(k, on) {
+  tmap.setLayer(k, on);
+  localStorage.setItem('layer-' + k, on ? '1' : '0');
+  $$(`[data-layer="${k}"]`).forEach((b) => { b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+}
+function layerCount(k) {
+  const m = idx.map.get(ui.raidMap);
+  if (!m) return null;
+  if (k === 'pmc' || k === 'scav') return (m.extracts || []).filter((e) => e.faction === k || e.faction === 'shared').length;
+  if (k === 'transits' || k === 'locks') return (m[k] || []).length;
+  if (k === 'bosses') return new Set((m.bosses || []).filter((b) => b.name && b.spawnChance > 0).map((b) => b.name)).size;
+  if (k === 'marks') return marksHere().length || null;
+  if (k === 'loot') return lootPoints(ui.raidMap, ui.lootSel, ui.lootNeed).length;
+  return tmap.spotCount(k);
+}
+function drawLayerPanel() {
+  $('#layerPanel').innerHTML = LAYERS.map(([title, list]) => `<div class="lp-g"><h5>${title}</h5><div class="chips">${list.map((l) => layerBtn(l, layerCount(l[0]))).join('')}</div></div>`).join('')
+    + '<div class="btnrow"><button class="btn sm" data-lall="default">По умолчанию</button><button class="btn sm" data-lall="off">Скрыть всё</button></div>';
+}
+$('#btnLayers').addEventListener('click', () => { const p = $('#layerPanel'); if (p.classList.contains('hidden')) drawLayerPanel(); p.classList.toggle('hidden'); });
+document.addEventListener('mousedown', (e) => { if (!e.target.closest('#layerPanel, .hud-layers')) $('#layerPanel').classList.add('hidden'); });
+for (const box of ['#layerChips', '#layerPanel']) $(box).addEventListener('click', (e) => {
+  const all = e.target.closest('[data-lall]')?.dataset.lall;
+  if (all) { for (const [k, , def] of ALL_LAYERS) setLayer(k, all === 'default' && !!def); return; }
+  const b = e.target.closest('[data-layer]');
+  if (b) setLayer(b.dataset.layer, !tmap.layersOn[b.dataset.layer]);
 });
+
+// ---------- PvP / PvE: цены, квесты и лут разные ----------
+function syncMode() { $$('#modeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.mode === S.state?.dataInfo?.mode)); $('#modeSeg').dataset.tip = S.state?.settings?.gameMode === 'auto' ? 'База квестов, цен и лута. Сейчас режим берётся из логов игры' : 'База квестов, цен и лута. Режим выбран вручную, «Авто» — в настройках'; }
+$('#modeSeg').addEventListener('click', async (e) => {
+  const want = e.target.closest('[data-mode]')?.dataset.mode;
+  if (!want || want === S.state?.dataInfo?.mode) return;
+  // выбран тот же режим, что в логах, — возвращаемся к автоматическому
+  const fromLogs = S.state.live.mode || S.state.profile.mode;
+  toast(`Загружаю базу ${want === 'pve' ? 'PvE' : 'PvP'}…`);
+  await api.setSettings({ gameMode: want === fromLogs ? 'auto' : want });
+});
+
+// ---------- вкладка «Лут» ----------
+const itemWiki = new Map();
+let lootQ = '';
+function lootHtml() {
+  if (!ui.lootItem) return lootListHtml(ui.raidMap, { tag: ui.lootTag, q: lootQ, sel: ui.lootSel, withNeed: ui.lootNeed });
+  wantItemWiki(ui.lootItem);
+  return lootCardHtml(ui.raidMap, ui.lootItem, { sel: ui.lootSel, wiki: itemWiki.get(ui.lootItem), mapKey: keyOfMap(ui.raidMap), maps: selectableMaps() });
+}
+function openLoot(id) {
+  ui.brief = 'loot'; ui.lootItem = id;
+  ui.fold = ui.fold.filter((x) => x !== 'dockLeft');
+  saveUi(); render();
+  $('#briefBody').scrollTop = 0;
+  if (itemWiki.get(id)?.error) itemWiki.delete(id); // открыли заново — пробуем ещё раз
+}
+// описание мест: запрашивается, когда карточка на экране (в том числе открытая с прошлого запуска)
+const itemWikiAsked = new Set();
+function wantItemWiki(id) {
+  if (itemWiki.has(id) || itemWikiAsked.has(id)) return;
+  itemWikiAsked.add(id);
+  api.getItemWiki(id).catch(() => ({ general: [], maps: {}, error: true })).then((w) => { itemWikiAsked.delete(id); itemWiki.set(id, w || { general: [], maps: {} }); render(); });
+}
+function selectLoot(id, on) {
+  ui.lootSel = on ? [...new Set([...ui.lootSel, id])] : ui.lootSel.filter((x) => x !== id);
+  if (on && !tmap.layersOn.loot) setLayer('loot', true);
+  saveUi(); render();
+}
+function lootClick(e) {
+  const d = (k) => e.target.closest(`[data-${k}]`)?.dataset[k];
+  let v;
+  if ((v = d('lsel'))) { selectLoot(v, !ui.lootSel.includes(v)); return; }
+  if ((v = d('ltag'))) { ui.lootTag = v; lootQ = $('#lootSearch').value = ''; saveUi(); render(); return; }
+  if (d('lback') != null) { ui.lootItem = null; saveUi(); render(); return; }
+  if ((v = d('lfit'))) { if (!ui.lootSel.includes(v)) selectLoot(v, true); else if (!tmap.layersOn.loot) setLayer('loot', true); tmap.fitPoints(spotsOf(ui.raidMap, v)); return; }
+  if ((v = d('lshot'))) { openGallery(itemWiki.get(ui.lootItem)?.maps?.[keyOfMap(ui.raidMap)]?.images.map((im) => ({ ...im, caption: im.caption || item(ui.lootItem).n })), Number(v)); return; }
+  if ((v = d('lmap'))) { changeRaidMap(v); return; }
+  if ((v = d('loot'))) openLoot(v);
+}
+$('#briefBody').addEventListener('change', (e) => { if (e.target.id === 'lootNeed') { ui.lootNeed = e.target.checked; saveUi(); render(); } });
+$('#lootSearch').addEventListener('input', debounce((e) => { lootQ = e.target.value; render(); }, 120));
+tmap.onLootClick = openLoot;
+
+// ---------- свои метки: правый клик по карте ----------
+let marks = {};
+try { marks = JSON.parse(localStorage.getItem('marks') || '{}') || {}; } catch {}
+const marksHere = () => marks[groupKey(ui.raidMap)] || [];
+function saveMarks(list) {
+  marks[groupKey(ui.raidMap)] = list;
+  try { localStorage.setItem('marks', JSON.stringify(marks)); } catch {}
+  tmap.drawMarks(list);
+}
+tmap.onContext = (p) => tmap.askMark(p);
+
+// позиции этого рейда по скриншотам — тонкий след на карте
+let trail = [], trailRaid = null;
 $('#btnFit').addEventListener('click', () => tmap.fit());
 // ряд слоёв может перенестись на вторую строку — левая панель встаёт под него
 new ResizeObserver(([e]) => document.documentElement.style.setProperty('--hud-h', Math.round(e.contentRect.height) + 'px')).observe($('.hud-layers'));
@@ -587,7 +718,9 @@ const legendHtml = () => {
     ${row(`<div class="mk-tr">${ICON.transit}</div>`, 'Переход на другую карту')}
     ${row(`<div class="mk-sp pmc">${ICON.spawn}</div>`, 'Спавн ЧВК (Диких — песочный)')}
     ${row('<span class="lg-floor"></span>', 'Выбранный этаж, остальные приглушены')}
-  </div><div class="lg-foot">Приблизь карту — у меток появятся названия квестов. Клик по метке — карточка квеста, клик по зданию — этаж выше, правый клик — ниже.</div>`;
+    ${row(`<div class="mk-loot need"><img src="${esc(item('59faff1d86f7746c51718c9c').i || '')}" alt=""></div>`, 'Здесь появляется предмет. Янтарная рамка — он нужен для квеста или убежища')}
+    ${['c-stash', 'switches', 'snipers', 'marks'].map((k) => row(`<div class="${k === 'marks' ? 'mk-m' : 'mk-i'}" style="--c:${SPOT_COLOR[k]}">${SPOT_ICON[k]}</div>`, { 'c-stash': 'Схрон', switches: 'Рубильник', snipers: 'Снайпер', marks: 'Твоя метка' }[k])).join('')}
+  </div><div class="lg-foot">Приблизь карту — у меток появятся названия квестов. Клик по метке — карточка квеста, клик по зданию — этаж выше, правый клик — ниже. Правый клик по карте ставит свою метку (внутри здания — с Shift).</div>`;
 };
 $('#btnLegend').addEventListener('click', () => {
   const lg = $('#legend');
@@ -610,18 +743,27 @@ function focusObjective(taskId, objId) {
     if (target) { ui.raidMap = target.id; ui.follow = false; saveUi(); toast(`Карта: ${target.name} (следование за игрой выключено)`); }
   }
   if (!['active', 'available'].includes(statusOf(taskId))) toast('Квест не активен — на карте показываются точки активных квестов');
-  if (ui.compact) api.win('compact');
-  if (ui.view !== 'raid') setView('raid'); else render();
-  setTimeout(() => {
+  pendingFocus = () => {
     if (!tmap.focusObjective(objId)) {
-      const p = o.zones?.[0]?.position || o.possibleLocations?.[0]?.positions?.[0];
+      const here = sameMapIds(ui.raidMap);
+      const p = (o.zones || []).find((z) => here.has(z.map))?.position || (o.possibleLocations || []).find((l) => here.has(l.map))?.positions?.[0];
       if (p) tmap.focusPoint(p);
     }
-  }, 160);
+  };
+  if (ui.compact) api.win('compact');
+  if (ui.view !== 'raid') setView('raid'); else render();
 }
 
 tmap.onPopupAction = async (d) => {
-  if (d.act === 'toggleObj') { await api.toggleObjective(d.id, !S.state.profile.objectives[d.id]); tmap.map?.closePopup(); }
+  // «сделано» и по галочке, и по полному счётчику — состояние берём с самой кнопки
+  if (d.act === 'toggleObj') { await api.toggleObjective(d.id, d.done !== '1'); tmap.map?.closePopup(); }
+  if (d.act === 'markAdd') {
+    const text = $('#markText')?.value.trim() || '';
+    saveMarks([...marksHere(), { id: `${Date.now()}`, x: Number(d.x), z: Number(d.z), text: text.slice(0, 60) }]);
+    if (!tmap.layersOn.marks) setLayer('marks', true);
+    tmap.map?.closePopup();
+  }
+  if (d.act === 'markDel') { tmap.map?.closePopup(); saveMarks(marksHere().filter((x) => x.id !== d.id)); }
   if (d.act === 'openTask') { ui.qSel = d.id; ui.qStatus = 'all'; saveUi(); setView('dossier'); }
   if (d.act === 'shots') openLightbox(d.id, 0, ui.raidMap);
 };
@@ -683,7 +825,7 @@ tmap.questCard = (p) => {
   const shotsN = shotsOn(t.id, ui.raidMap).length;
   return `<div class="qc"><div class="qc-h"><img src="${esc(tr.imageLink)}" alt=""><div class="qc-t"><b>${esc(t.name)}</b><span>${esc(tr.name)}${t.minPlayerLevel > 1 ? ` · ур. ${t.minPlayerLevel}` : ''} · ${esc(ST_LABEL[statusOf(t.id)] || '')}</span></div></div>
     <div class="qc-objs">${objs}${hints}</div>
-    <div class="btnrow">${p.avail ? '<span class="tag st-available">можно взять</span>' : `<button class="btn sm accent" data-act="toggleObj" data-id="${esc(p.objectiveId)}">${p.done ? 'Снять отметку' : 'Выполнено'}</button>`}
+    <div class="btnrow">${p.avail ? '<span class="tag st-available">можно взять</span>' : `<button class="btn sm accent" data-act="toggleObj" data-done="${p.done ? 1 : 0}" data-id="${esc(p.objectiveId)}">${p.done ? 'Снять отметку' : 'Выполнено'}</button>`}
       ${shotsN ? `<button class="btn sm" data-act="shots" data-id="${esc(t.id)}">Фото места · ${shotsN}</button>` : ''}
       <button class="btn sm" data-act="openTask" data-id="${esc(t.id)}">В досье</button></div></div>`;
 };
@@ -963,7 +1105,7 @@ $('#btnRefresh').addEventListener('click', () => { toast('Обновляю ба�
 $('#btnReset').addEventListener('click', () => api.resetProfile());
 
 // ---------------------------------------------------------------- НАСТРОЙКИ
-const HK = [['hkToggle', 'toggle'], ['hkClick', 'clickThrough'], ['hkMap', 'map'], ['hkQuests', 'quests'], ['hkCompact', 'compact']];
+const HK = [['hkToggle', 'toggle'], ['hkClick', 'clickThrough'], ['hkMap', 'map'], ['hkQuests', 'quests'], ['hkCompact', 'compact'], ['hkPrice', 'price']];
 function openSettings() { $('#settings').classList.remove('hidden'); renderSettings(); }
 $('#settingsClose').addEventListener('click', () => $('#settings').classList.add('hidden'));
 $('#settings').addEventListener('click', (e) => { if (e.target.id === 'settings') $('#settings').classList.add('hidden'); });
@@ -1025,25 +1167,34 @@ $('#sHelp').addEventListener('click', () => { $('#settings').classList.add('hidd
 const refreshBase = () => { toast('Обновляю базу квестов tarkov.dev — новые квесты появятся, удалённые исчезнут'); api.refreshData(); };
 $('#sRefresh').addEventListener('click', refreshBase);
 $('#qRefresh').addEventListener('click', refreshBase);
-$('#sClearWiki').addEventListener('click', async () => { await api.clearWiki(); S.wiki.clear(); wikiWanted.clear(); wikiAsked.clear(); mapWiki.clear(); loadedMapId = null; toast('Фото с вики будут скачаны заново'); render(); });
+$('#sClearWiki').addEventListener('click', async () => { await api.clearWiki(); S.wiki.clear(); wikiWanted.clear(); wikiAsked.clear(); mapWiki.clear(); itemWiki.clear(); loadedMapId = null; toast('Фото с вики будут скачаны заново'); render(); });
 $('#sRescan').addEventListener('click', async () => { toast('Пересканирую логи…'); await api.rescan(); });
 $('#sResetAll').addEventListener('click', () => api.resetAll());
 
 // ---------------------------------------------------------------- ПОИСК ПО ВСЕМУ (Ctrl+K)
 let palItems = [], palSel = 0;
-function openPalette() { $('#palette').classList.remove('hidden'); $('#palInput').value = ''; palSearch(''); setTimeout(() => $('#palInput').focus(), 10); }
-function closePalette() { $('#palette').classList.add('hidden'); }
+let palPrice = null; // открыт горячей клавишей: только предметы и цены; { wasHidden } — окно было скрыто
+function openPalette(price = null) { palPrice = price; $('#palInput').placeholder = price ? 'Предмет: цена и нужен ли он…' : 'Квест, предмет, карта, модуль убежища…'; $('#palette').classList.remove('hidden'); $('#palInput').value = ''; palSearch(''); setTimeout(() => $('#palInput').focus(), 10); }
+// Esc после горячей клавиши прячет окно, если оно было скрыто, — сразу обратно в игру
+function closePalette(cancel) { $('#palette').classList.add('hidden'); if (cancel && palPrice?.wasHidden) api.win('hide'); palPrice = null; }
+function priceLine(id, it) {
+  const n = needMap().get(id), price = bestPrice(id);
+  return [it.p ? `барахолка ${fmt(it.p)} ₽` : '', it.b?.p ? `${it.b.t} ${fmt(it.b.p)} ₽` : '', it.z > 1 && price ? `${fmt(price / it.z)} ₽ за клетку` : '', n ? `нужно ещё ${n.left}: ${n.why[0]}` : ''].filter(Boolean).join(' · ') || 'цены нет';
+}
 function palSearch(q) {
   q = q.trim().toLowerCase();
   const out = [];
   if (S.data) {
     if (q) {
-      for (const t of S.data.tasks) if (t.name.toLowerCase().includes(q)) out.push({ k: 'квест', img: trader(t.trader).imageLink, name: t.name, sub: `${trader(t.trader).name} · ${ST_LABEL[statusOf(t.id)]}`, go: () => { ui.qSel = t.id; ui.qStatus = 'all'; ui.qSearch = ''; saveUi(); setView('dossier'); } });
-      for (const m of selectableMaps()) if (m.name.toLowerCase().includes(q)) out.push({ k: 'карта', name: m.name, sub: 'открыть в «Рейде»', go: () => { ui.raidMap = m.id; ui.follow = false; saveUi(); setView('raid'); } });
-      for (const s of S.data.hideout) if (s.name.toLowerCase().includes(q)) out.push({ k: 'убежище', img: s.imageLink, name: s.name, sub: `построено ${built(s.id)} из ${maxLevel(s)}`, go: () => { ui.station = s.id; saveUi(); setView('base'); } });
+      if (!palPrice) for (const t of S.data.tasks) if (t.name.toLowerCase().includes(q)) out.push({ k: 'квест', img: trader(t.trader).imageLink, name: t.name, sub: `${trader(t.trader).name} · ${ST_LABEL[statusOf(t.id)]}`, go: () => { ui.qSel = t.id; ui.qStatus = 'all'; ui.qSearch = ''; saveUi(); setView('dossier'); } });
+      if (!palPrice) for (const m of selectableMaps()) if (m.name.toLowerCase().includes(q)) out.push({ k: 'карта', name: m.name, sub: 'открыть в «Рейде»', go: () => { ui.raidMap = m.id; ui.follow = false; saveUi(); setView('raid'); } });
+      if (!palPrice) for (const s of S.data.hideout) if (s.name.toLowerCase().includes(q)) out.push({ k: 'убежище', img: s.imageLink, name: s.name, sub: `построено ${built(s.id)} из ${maxLevel(s)}`, go: () => { ui.station = s.id; saveUi(); setView('base'); } });
       if (!itemIndex) itemIndex = Object.entries(S.data.items).map(([id, it]) => [id, `${it.n} ${it.s}`.toLowerCase(), it]);
-      for (const [, hay, it] of itemIndex) { if (out.length > 60) break; if (hay.includes(q)) out.push({ k: 'предмет', img: it.i, name: it.n, sub: it.p ? `барахолка ${fmt(it.p)} ₽` : '', go: () => { ui.iSearch = it.n; ui.iQuest = 'open'; saveUi(); setView('stash'); } }); }
-    } else {
+      // сначала точное короткое имя и начало слова: «gpu» — видеокарта, а не всё, где встретились эти буквы
+      const rank = (hay, it) => ((it.s || '').toLowerCase() === q ? 0 : hay.startsWith(q) ? 1 : 2);
+      const hits = itemIndex.filter(([, hay]) => hay.includes(q)).sort((a, b) => rank(a[1], a[2]) - rank(b[1], b[2]) || bestPrice(b[0]) - bestPrice(a[0]));
+      for (const [id, , it] of hits.slice(0, 60)) out.push({ k: needMap().has(id) ? 'нужен' : 'предмет', img: it.i, name: it.n, sub: priceLine(id, it), go: () => { ui.iSearch = it.n; ui.iQuest = 'open'; saveUi(); setView('stash'); } });
+    } else if (!palPrice) {
       out.push(...[['Рейд', 'raid'], ['Досье квестов', 'dossier'], ['Убежище', 'base'], ['Склад', 'stash'], ['Сводка', 'summary']].map(([n, v]) => ({ k: 'раздел', name: n, sub: '', go: () => setView(v) })));
       out.push({ k: 'действие', name: 'Настройки', sub: '', go: openSettings });
       out.push({ k: 'действие', name: 'Компактная панель поверх игры', sub: '', go: () => api.win('compact') });
@@ -1054,7 +1205,7 @@ function palSearch(q) {
 }
 function drawPal() {
   $('#palList').innerHTML = palItems.length ? palItems.map((x, i) => `<div class="prow${i === palSel ? ' on' : ''}" data-i="${i}"><span class="pk">${x.k}</span>${x.img ? `<img src="${esc(x.img)}" alt="" loading="lazy">` : ''}<span class="pn">${esc(x.name)}</span><small>${esc(x.sub)}</small></div>`).join('')
-    : '<div class="empty">Ничего не найдено</div>';
+    : `<div class="empty">${palPrice && !$('#palInput').value.trim() ? 'Начни вводить название предмета' : 'Ничего не найдено'}</div>`;
   $('#palList .prow.on')?.scrollIntoView({ block: 'nearest' });
 }
 $('#palInput').addEventListener('input', debounce((e) => palSearch(e.target.value), 80));
@@ -1064,7 +1215,8 @@ $('#palInput').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && palItems[palSel]) { const go = palItems[palSel].go; closePalette(); go(); }
 });
 $('#palList').addEventListener('click', (e) => { const r = e.target.closest('[data-i]'); if (r) { const go = palItems[Number(r.dataset.i)].go; closePalette(); go(); } });
-$('#palette').addEventListener('click', (e) => { if (e.target.id === 'palette') closePalette(); });
+$('#palette').addEventListener('click', (e) => { if (e.target.id === 'palette') closePalette(true); });
+api.onSearch((x) => { closeLightbox(); $('#settings').classList.add('hidden'); openPalette(x || {}); });
 
 // ---------------------------------------------------------------- первый запуск
 function showOnboarding() {
@@ -1072,7 +1224,7 @@ function showOnboarding() {
   const hk = s?.settings?.hotkeys || {};
   $('#obLogs').innerHTML = s?.live?.logsOk ? `<b class="ok">✓ Логи игры найдены</b><div class="path">${esc(s.live.logsDir)}</div>`
     : '<b class="err">✗ Папка логов не найдена</b><span>Укажи её в настройках: обычно <code>…\\Escape from Tarkov\\build\\Logs</code></span>';
-  $('#obKeys').innerHTML = [['toggle', 'показать / скрыть'], ['clickThrough', 'клики сквозь окно'], ['compact', 'компактная панель'], ['map', 'карта']]
+  $('#obKeys').innerHTML = [['toggle', 'показать / скрыть'], ['clickThrough', 'клики сквозь окно'], ['compact', 'компактная панель'], ['map', 'карта'], ['price', 'цена предмета']]
     .map(([k, l]) => `<div><kbd>${esc(hk[k] || '—')}</kbd>${l}</div>`).join('');
   $('#onboard').classList.remove('hidden');
 }
@@ -1102,16 +1254,12 @@ api.onState((s) => {
 let lastSide = null;
 function applySide(side) {
   const want = side === 'scav' ? { pmc: false, scav: true, spawnScav: true, spawnPmc: false } : { pmc: true, scav: false, spawnPmc: true, spawnScav: false };
-  for (const [k, on] of Object.entries(want)) {
-    $(`#layerChips [data-layer="${k}"]`)?.classList.toggle('on', on);
-    localStorage.setItem('layer-' + k, on ? '1' : '0');
-    tmap.setLayer(k, on);
-  }
+  for (const [k, on] of Object.entries(want)) setLayer(k, on);
   toast(side === 'scav' ? 'Рейд за Дикого — показаны выходы и спавны Диких' : 'Рейд за ЧВК — показаны выходы и спавны ЧВК');
 }
 api.onData((d) => {
   S.data = d; itemIndex = null; indexData();
-  pointsSig = locksSig = '';
+  redrawAll();
   const m = idx.map.get(loadedMapId);
   if (m && tmap.def && defFor(m)?.key === tmap.def.key) { tmap.mapData = m; tmap.drawStatic(); } else loadedMapId = null;
   render();
@@ -1120,9 +1268,13 @@ api.onDataError((msg) => { if (S.data) return; $('#boot').classList.remove('hidd
 api.onEvent((e) => { S.events.unshift(e); if (S.events.length > 200) S.events.length = 200; if (ui.view === 'summary') render(); });
 api.onToast((t) => toast(t));
 api.onMapChanged((logId) => { if (!ui.follow) return; const m = mapByLogId(logId); if (m && defFor(m)) { ui.raidMap = m.id; render(); } });
-api.onPosition((p) => { const m = mapByLogId(p.map); if (!p.map || (m && sameMapIds(ui.raidMap).has(m.id))) { tmap.setPlayer(p); tmap.focusPoint(p); } });
+api.onPosition((p) => { const m = mapByLogId(p.map); if (!p.map || (m && sameMapIds(ui.raidMap).has(m.id))) {
+  const raid = `${S.state?.live?.raidStart || ''}${p.map}`;
+  if (trailRaid !== raid) { trail = []; trailRaid = raid; }
+  trail = [...trail, p].slice(-60);
+  tmap.setPlayer(p, trail); tmap.focusPoint(p);
+} });
 api.onShowTab((t) => setView({ map: 'raid', quests: 'dossier', progress: 'summary', hideout: 'base', items: 'stash', events: 'summary' }[t] || t));
-api.onClickThrough(() => {});
 api.onCompact((on) => setCompact(on));
 // отладочные снимки (только при запуске из исходников)
 api.onDebugSide((x) => {
@@ -1134,7 +1286,14 @@ api.onDebugSide((x) => {
   if (x === 'qpop') setTimeout(() => { const l = [...tmap.questMarkers.values()][0]?.[0]; if (l) { tmap.map.setView(l.getLatLng(), tmap.map.getZoom() + 1, { animate: false }); l.openPopup(); } }, 1500);
   if (x === 'story') { ui.qStatus = 'story'; ui.qSel = null; render(); }
   if (x === 'sbottom') { openSettings(); const sc = [...$('#settings').querySelectorAll('*')].find((e) => e.scrollHeight > e.clientHeight + 20 && getComputedStyle(e).overflowY !== 'visible'); if (sc) sc.scrollTop = 1e5; }
-  if (x === 'spawns') for (const k of ['spawnPmc', 'spawnScav']) { $(`#layerChips [data-layer="${k}"]`)?.classList.add('on'); tmap.setLayer(k, true); }
+  if (x === 'spawns') for (const k of ['spawnPmc', 'spawnScav']) setLayer(k, true);
+  if (x?.startsWith('on:')) x.slice(3).split('+').forEach((k) => setLayer(k, true));
+  if (x?.startsWith('off:')) x.slice(4).split('+').forEach((k) => setLayer(k, false));
+  if (x === 'layers') $('#btnLayers').click();
+  if (x === 'loot') { ui.brief = 'loot'; ui.lootItem = null; ui.lootTag = 'price'; render(); }
+  if (x?.startsWith('lootitem:')) { const id = x.slice(9); openLoot(id); setTimeout(() => $('#briefBody [data-lfit]')?.click(), 800); }
+  if (x?.startsWith('price:')) { openPalette({}); $('#palInput').value = x.slice(6); palSearch(x.slice(6)); }
+  if (x === 'mark') { const c = tmap.map.getCenter(); tmap.askMark({ x: c.lng, z: c.lat }); $('#markText').value = 'Проверка <b>'; $('.pop-mark [data-act="markAdd"]').click(); setTimeout(() => console.log('marks', JSON.stringify(marksHere()), tmap.groups.marks.getLayers().length, tmap.map.hasLayer(tmap.groups.marks), tmap.groups.marks.getLayers()[0]?.getElement()?.outerHTML), 1500); }
   if (x?.startsWith('go:')) { const mm = mapByLogId(x.slice(3)); if (mm) { ui.raidMap = mm.id; ui.follow = false; render(); } }
   const nearCenter = (list) => { const c = tmap.map.getCenter(); return list.sort((p, q) => p.getLatLng().distanceTo(c) - q.getLatLng().distanceTo(c))[0]; };
   if (x === 'exit') nearCenter(tmap.groups.pmc.getLayers().filter((l) => /<img/.test(l.getTooltip()?._content?.(l) || '')))?.openTooltip();

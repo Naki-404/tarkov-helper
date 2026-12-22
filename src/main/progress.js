@@ -78,7 +78,10 @@ class ProgressStore {
 
   toggleObjective(objectiveId, done) {
     const p = this.active;
-    if (done) p.objectives[objectiveId] = Date.now(); else delete p.objectives[objectiveId];
+    if (done) { p.objectives[objectiveId] = Date.now(); return; }
+    // снятая отметка сбрасывает и счётчик: полный «5 из 5» сам считается выполнением
+    delete p.objectives[objectiveId];
+    delete p.counters[objectiveId];
   }
 
   // ручная отметка вайпа: всё, что было в логах раньше этого момента, не учитывается

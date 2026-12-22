@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld('api', {
   relaunch: () => ipcRenderer.invoke('relaunch'),
   getWiki: (id) => ipcRenderer.invoke('getWiki', id),
   getMapWiki: (id) => ipcRenderer.invoke('getMapWiki', id),
+  getItemWiki: (id) => ipcRenderer.invoke('getItemWiki', id),
   prefetchWiki: (ids) => ipcRenderer.invoke('prefetchWiki', ids),
   onWiki: on('wiki'),
   onExtras: on('extras'),
@@ -47,7 +48,7 @@ contextBridge.exposeInMainWorld('api', {
   onMapChanged: on('mapChanged'),
   onPosition: on('position'),
   onShowTab: on('showTab'),
-  onClickThrough: on('clickThrough'),
+  onSearch: on('search'),
   onCompact: on('compact'),
   onDebugSide: on('debugSide'),
 });

@@ -47,6 +47,7 @@ const live = {
   mode: null,        // pve | regular — из «Session mode» в логах
   map: null,         // id карты (как в логах игры)
   raidState: 'idle', // offline | idle | matching | loading | inraid
+  raidStart: null,   // когда начался текущий рейд (время записи в логе) — для таймера
   side: null,        // pmc | scav — за кого текущий/последний рейд
   position: null,    // { map, x, y, z, ts } из имени скриншота
   events: [],        // последние события для вкладки «Лог»
@@ -219,8 +220,16 @@ watcher.on('status', (s) => {
 watcher.on('session', ({ isNew }) => {
   if (isNew) { wakeFromOffline(); pushEvent('Игра запущена, новая сессия логов'); }
 });
+// Рейд, после которого игра не вернулась в меню (вылет, выключенный ПК): логи молчат, а время рейда давно вышло
+function dropDeadRaid() {
+  if (watcher.gameActive || live.raidState !== 'inraid' || !live.raidStart) return;
+  const minutes = data.findMap(gameData, live.map)?.raidDuration || 60;
+  if (Date.now() - live.raidStart < (minutes + 10) * 60000) return;
+  live.raidState = 'offline'; live.raidStart = null; stateChanged();
+}
 watcher.on('activity', (active) => {
   if (!active && live.raidState !== 'inraid') { live.raidState = 'offline'; stateChanged(); }
+  if (!active) dropDeadRaid();
   if (active) { wakeFromOffline(); stateChanged(); }
 });
 // За кого рейд: в группе — из настроек рейда; иначе по отсчёту перед боем (у ЧВК ~10 с, у Дикого нет)
@@ -239,6 +248,7 @@ function trackSide(ev) {
 
 watcher.on('event', (ev) => {
   trackSide(ev);
+  if (ev.type === 'raidStarted') live.raidStart = ev.ts;
   if (scanning && ev.type === 'task') { queuedLive.push(ev); return; }
   if (ev.replay) {
     // при запуске приложения: молча восстанавливаем режим, карту и состояние рейда
@@ -254,6 +264,7 @@ watcher.on('event', (ev) => {
     applyEvent(ev, { live: true });
   }
   if (ev.type === 'mode' && gameData && settings.get('gameMode') === 'auto' && gameData.mode !== dataMode()) loadData({});
+  if (live.raidState !== 'inraid') live.raidStart = null;
   saveProgressSoon();
   stateChanged();
 });
@@ -412,7 +423,6 @@ function setClickThrough(on) {
   clickThrough = on;
   if (!win) return;
   win.setIgnoreMouseEvents(on, { forward: true });
-  send('clickThrough', on);
   updateTrayMenu();
   stateChanged();
 }
@@ -421,6 +431,17 @@ function showTab(tab) {
   if (!win) return;
   if (!win.isVisible()) win.show();
   send('showTab', tab);
+}
+
+// поиск цены: окно с фокусом и строкой поиска; если оно было скрыто, Esc вернёт в игру
+function openSearch() {
+  if (!win) return;
+  const wasHidden = !win.isVisible() || win.isMinimized();
+  if (clickThrough) setClickThrough(false);
+  if (settings.get('compact')) toggleCompact();
+  if (win.isMinimized()) win.restore();
+  win.show(); win.focus();
+  send('search', { wasHidden });
 }
 
 function registerHotkeys() {
@@ -436,6 +457,7 @@ function registerHotkeys() {
   reg(hk.map, () => showTab('map'));
   reg(hk.quests, () => showTab('quests'));
   reg(hk.compact, toggleCompact);
+  reg(hk.price, openSearch);
   return failed;
 }
 
@@ -498,7 +520,7 @@ function cleanSettings(patch) {
   }
   if (patch.hotkeys && typeof patch.hotkeys === 'object') {
     out.hotkeys = {};
-    for (const k of ['toggle', 'clickThrough', 'map', 'quests', 'compact']) {
+    for (const k of ['toggle', 'clickThrough', 'map', 'quests', 'compact', 'price']) {
       const v = patch.hotkeys[k];
       // акселератор Electron: буквы, цифры, F1…F24, Up/Down, Plus, знаки препинания — любой печатный ASCII без пробелов
       if (typeof v === 'string' && v.length < 40 && /^[!-~]*$/.test(v)) out.hotkeys[k] = v;
@@ -637,6 +659,11 @@ handle('getMapWiki', async (id) => {
   const m = isId(id) ? gameData?.maps.find((x) => x.id === id && x.wiki) : null;
   return m ? wiki.getMap(m) : null;
 });
+// где лежит предмет: ссылка на вики берётся из базы по id
+handle('getItemWiki', async (id) => {
+  const link = isId(id) ? gameData?.items[id]?.w : null;
+  return link ? wiki.getItem({ id, link }) : null;
+});
 handle('prefetchWiki', (ids) => {
   if (!Array.isArray(ids)) return;
   const tasks = ids.slice(0, 60).map(wikiTask).filter(Boolean);
@@ -662,6 +689,8 @@ app.whenReady().then(async () => {
   await startLogs();
   if (!watcher.gameActive && live.raidState !== 'inraid') live.raidState = 'offline';
   await firstLoad;
+  dropDeadRaid();
+  setInterval(dropDeadRaid, 60 * 1000);
   // режим (PvE/PvP) становится известен только после чтения логов — база грузится под него
   if (!gameData || gameData.mode !== dataMode() || gameData.lang !== settings.get('lang')) await loadData({});
   startScreenshots();

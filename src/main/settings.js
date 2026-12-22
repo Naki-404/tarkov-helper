@@ -19,6 +19,7 @@ const DEFAULTS = {
     map: 'Alt+M',
     quests: 'Alt+Q',
     compact: 'Alt+C',
+    price: 'Alt+F',         // поиск цены предмета поверх игры
   },
   window: { width: 1320, height: 820, x: null, y: null },
   compactWindow: { width: 400, height: 760, x: null, y: null },

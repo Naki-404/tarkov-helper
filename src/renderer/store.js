@@ -47,6 +47,8 @@ export function indexData() {
 }
 
 export const item = (id) => S.data?.items?.[id] || { n: id, s: id, i: null };
+// сколько за предмет можно выручить: барахолка или лучший торговец
+export const bestPrice = (id) => { const it = item(id); return Math.max(it.p || 0, it.b?.p || 0); };
 export const trader = (id) => idx.trader.get(id) || { name: '?', imageLink: '' };
 export const statusOf = (id) => S.state?.status?.[id]?.status || 'locked';
 export const statusInfo = (id) => S.state?.status?.[id] || {};

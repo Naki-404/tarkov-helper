@@ -152,3 +152,21 @@ path.qzone { pointer-events: none; }
 .mk-kn { position: absolute; left: 32px; top: 50%; transform: translateY(-50%); white-space: nowrap; pointer-events: none;
   font: 600 12px var(--ui); color: #E0A43C; text-shadow: 0 0 2px #0D0E0C, 0 0 4px #0D0E0C, 0 1px 2px #0D0E0C; }
 
+
+/* ---------- лут, контейнеры, рубильники, свои метки ---------- */
+.mk-loot { position: relative; width: 28px; height: 28px; border-radius: 6px; background: rgba(16, 17, 15, .92); border: 1.5px solid rgba(232, 228, 214, .35); box-shadow: 0 1px 3px rgba(0, 0, 0, .5); }
+.mk-loot.need { border: 2px solid #E0A43C; }
+.mk-loot img { position: absolute; inset: 1px; width: calc(100% - 2px); height: calc(100% - 2px); object-fit: contain; }
+.mk-loot b { position: absolute; right: -6px; bottom: -5px; min-width: 15px; padding: 0 2px; border-radius: 4px; background: #23241F; color: #E8E5DA; font: 600 10px/14px var(--mono); text-align: center; }
+.mk-i { position: relative; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 5px; background: rgba(16, 17, 15, .92); border: 1.5px solid var(--c); }
+.mk-i svg { width: 13px; height: 13px; fill: var(--c); }
+.mk-m { position: relative; width: 24px; height: 24px; }
+.mk-m > svg { width: 24px; height: 24px; fill: var(--c); stroke: #10110F; stroke-width: 1px; }
+.mk-m .mk-xl, .mk-i .mk-xl { --fc: var(--c); }
+#map.no-names .mk-m .mk-xl, #map.no-names .mk-i .mk-xl { display: block; }
+.mk-m .mk-xl:empty { display: none !important; }
+.leaflet-tooltip.tt-l { max-width: 300px; white-space: normal; width: max-content; }
+.tt-l i { font-style: normal; color: #E0A43C; }
+.tt-l small { color: #A3A094; font-size: 12px; }
+#map:not(.near) .mk-loot { transform: scale(.82); }
+.mk-loot.sel { border: 2px solid #F3F0E6; }

@@ -52,6 +52,20 @@ export const ICON = {
   spawn: '<svg viewBox="0 0 24 24"><path d="M12,2A2,2 0 0,1 14,4A2,2 0 0,1 12,6A2,2 0 0,1 10,4A2,2 0 0,1 12,2M10.5,7H13.5A2,2 0 0,1 15.5,9V14.5H14V22H10V14.5H8.5V9A2,2 0 0,1 10.5,7Z"/></svg>',
 };
 
+// слои «что где лежит и стоит» (данные — mapData.spots из main/tarkovdata.js); рисуются при первом включении
+const SVG24 = (d) => `<svg viewBox="0 0 24 24"><path d="${d}"/></svg>`;
+export const SPOT_ICON = {
+  'c-stash': SVG24('M18.5,2.2L16.4,4.3L17.1,5L11.4,10.7L10.7,10L6.5,14.2C4.9,15.8 4,18 4,20.2V21H4.8C7,21 9.2,20.1 10.8,18.5L15,14.3L13.6,12.9L19.3,7.2L20,7.9L22.1,5.8L18.5,2.2Z'),
+  snipers: SVG24('M12,8A4,4 0 0,1 16,12A4,4 0 0,1 12,16A4,4 0 0,1 8,12A4,4 0 0,1 12,8M3.05,13H1V11H3.05C3.5,6.83 6.83,3.5 11,3.05V1H13V3.05C17.17,3.5 20.5,6.83 20.95,11H23V13H20.95C20.5,17.17 17.17,20.5 13,20.95V23H11V20.95C6.83,20.5 3.5,17.17 3.05,13M12,5A7,7 0 0,0 5,12A7,7 0 0,0 12,19A7,7 0 0,0 19,12A7,7 0 0,0 12,5Z'),
+  switches: SVG24('M7,2V13H10V22L17,10H13L17,2H7Z'),
+  guns: SVG24('M2,8H15V6H18V8H22V11H18V13H14L17,21H14.5L12,14.5L9.5,21H7L10,13H6V11H2V8Z'),
+  btr: SVG24('M3,8H13L15,5H21V7H16.5L15.5,8.5L20,10L22,14H2L3,8M5,15A2.5,2.5 0 0,1 7.5,17.5A2.5,2.5 0 0,1 5,20A2.5,2.5 0 0,1 2.5,17.5A2.5,2.5 0 0,1 5,15M12,15A2.5,2.5 0 0,1 14.5,17.5A2.5,2.5 0 0,1 12,20A2.5,2.5 0 0,1 9.5,17.5A2.5,2.5 0 0,1 12,15M19,15A2.5,2.5 0 0,1 21.5,17.5A2.5,2.5 0 0,1 19,20A2.5,2.5 0 0,1 16.5,17.5A2.5,2.5 0 0,1 19,15Z'),
+  marks: SVG24('M12,2C8.1,2 5,5.1 5,9C5,14.2 12,22 12,22C12,22 19,14.2 19,9C19,5.1 15.9,2 12,2M12,11.5A2.5,2.5 0 0,1 9.5,9A2.5,2.5 0 0,1 12,6.5A2.5,2.5 0 0,1 14.5,9A2.5,2.5 0 0,1 12,11.5Z'),
+};
+export const SPOT_COLOR = { 'c-stash': '#C9B98F', 'c-safe': '#E8C547', 'c-weapon': '#C98A5E', 'c-tech': '#8FB0C4', 'c-med': '#D98880', 'c-bag': '#A9B87C', 'c-clothes': '#B7A3C4', 'c-body': '#9A978B', 'c-crate': '#B09A78',
+  mines: '#CC6A55', snipers: '#CC6A55', switches: '#E8E5DA', guns: '#D9B25C', btr: '#A9B87C', loot: '#E0A43C', marks: '#7FC4B8' };
+const SPOT_KEYS = Object.keys(SPOT_COLOR).filter((k) => k !== 'loot' && k !== 'marks');
+
 // Названия уровней SVG → по-русски
 const LEVEL_NAMES = [
   [/^bunkers?$/i, 'Бункеры', -1, 'Б'], [/^(underground|basement)/i, 'Подвал', -1, 'П'], [/^technical/i, 'Техуровень', -1, 'Т'],
@@ -98,7 +112,7 @@ export class TarkovMap {
     this.def = null;
     this.style = 'svg';
     this.floor = '';
-    this.layersOn = { avail: false, quests: true, pmc: true, scav: false, transits: true, locks: false, labels: true, spawnPmc: false, spawnScav: false, bosses: true };
+    this.layersOn = { avail: false, quests: true, pmc: true, scav: false, transits: true, locks: false, labels: true, spawnPmc: false, spawnScav: false, bosses: true, loot: true, marks: true };
     this.groups = {};
     this.base = null;
     this.floorLayer = null;
@@ -127,6 +141,8 @@ export class TarkovMap {
     this.svgRoot = null; this.svgEl = null; this.base = null; this.floorLayer = null; this.dimEl = null;
     this.questMarkers?.clear?.(); this.taskMarkers?.clear?.();
     this.hl = null;
+    this.filled?.clear();
+    this.lootPoints = [];
   }
 
   load(def, mapData) {
@@ -143,12 +159,14 @@ export class TarkovMap {
       wheelPxPerZoomLevel: 90, minZoom: Math.max(0, (def.minZoom || 1) - 2), maxZoom, maxBounds: bounds.pad(0.5), maxBoundsViscosity: 0.6,
     });
     this.map.zoomControl.setPosition('topright');
-    for (const k of ['badges', 'spawnPmc', 'spawnScav', 'avail', 'quests', 'questLocks', 'pmc', 'scav', 'transits', 'bosses', 'locks', 'labels', 'me']) this.groups[k] = L.layerGroup();
+    for (const k of ['badges', 'spawnPmc', 'spawnScav', 'avail', 'quests', 'questLocks', 'pmc', 'scav', 'transits', 'bosses', 'locks', 'labels', ...SPOT_KEYS, 'loot', 'marks', 'link', 'me']) this.groups[k] = L.layerGroup();
     for (const [k, g] of Object.entries(this.groups)) {
-      const on = k === 'me' || k === 'badges' || (k === 'questLocks' ? this.layersOn.quests : this.layersOn[k]);
+      const on = k === 'me' || k === 'badges' || k === 'link' || (k === 'questLocks' ? this.layersOn.quests : this.layersOn[k]);
       if (on) g.addTo(this.map);
     }
-    this.map.on('zoomend', () => this.scaleLabels());
+    this.el.classList.toggle('no-names', !this.layersOn.labels);
+    this.map.on('zoomend', () => { this.scaleLabels(); if (this.lootPoints?.length) this.renderLoot(); });
+    this.map.on('contextmenu', (e) => this.onContext?.({ x: e.latlng.lng, z: e.latlng.lat }));
     this.setStyle(def.svgPath ? (this.style || 'svg') : 'tile', true);
     this.map.fitBounds(bounds);
     setTimeout(() => { if (this.map) { this.map.invalidateSize(); this.map.fitBounds(bounds); } }, 80);
@@ -371,6 +389,7 @@ export class TarkovMap {
     b.hot.addEventListener('mouseleave', () => { b.hot.classList.remove('hover'); this.showHint(null); });
     b.hot.addEventListener('mousedown', (e) => { down = [e.clientX, e.clientY]; });
     const step = (e, dir) => {
+      if (e.shiftKey) return; // Shift + правый клик — своя метка и внутри здания
       e.preventDefault(); e.stopPropagation();
       if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return; // перетаскивание карты
       const lv = this.levelsOf(b);
@@ -500,6 +519,7 @@ export class TarkovMap {
     if (name) this.bState.clear(); // этаж всей карты отменяет этажи отдельных зданий
     this.onFloor?.(name);
     if (this.svgRoot) this.applyBuildingFloors(); else this.applyFloorToMarkers();
+    if (this.lootPoints?.length) this.renderLoot(); // стопки зависят от этажа
   }
 
   markerVisible(h) {
@@ -532,6 +552,7 @@ export class TarkovMap {
       const h = l.options?.height;
       if (!h) return;
       const on = this.markerVisible(h);
+      if (l.options.spot) { l.setStyle({ opacity: on ? 1 : 0.15, fillOpacity: on ? 0.9 : 0.12 }); return; }
       if (l.setOpacity) l.setOpacity(on ? 1 : 0.22);
       else if (l.setStyle) l.setStyle({ opacity: on ? 0.75 : 0.15, fillOpacity: on ? 0.05 : 0.01 });
     });
@@ -540,6 +561,7 @@ export class TarkovMap {
   setLayer(key, on) {
     this.layersOn[key] = on;
     if (!this.map) return;
+    if (on) this.fillSpots(key);
     const list = key === 'quests' ? [this.groups.quests, this.groups.questLocks] : [this.groups[key]];
     for (const g of list) { if (!g) continue; if (on) g.addTo(this.map); else g.remove(); }
     if (key === 'labels') this.el.classList.toggle('no-names', !on); // подписи мест и названия выходов — одним переключателем
@@ -554,7 +576,8 @@ export class TarkovMap {
     const img = media.images?.[0];
     const title = kind === 'transit' ? (item.description || 'Переход') : item.name;
     const sub = kind === 'transit' ? 'Переход на другую карту' : `Выход · ${FACTION[kind] || ''}`;
-    const req = [item.switch ? 'нужен рубильник' : '', media.requirements].filter(Boolean).join(' · ');
+    const sw = (item.switches || []).map((id) => this.mapData?.spots?.switches.find((s) => s.id === id)?.name).filter(Boolean);
+    const req = [sw.length ? `включить: ${sw.join(', ')}` : item.switch ? 'нужен рубильник' : '', media.requirements].filter(Boolean).join(' · ');
     return `<div class="xt">${img ? `<img src="${esc(img.thumb)}" alt="">` : ''}<div class="xt-b"><b>${esc(title)}</b><span>${esc(sub)}</span>
       ${req ? `<em>${esc(req)}</em>` : ''}${media.notes ? `<small>${esc(media.notes.slice(0, 160))}</small>` : ''}
       ${media.images?.length ? '<small class="xt-k">клик — фото во весь экран</small>' : ''}</div></div>`;
@@ -575,6 +598,7 @@ export class TarkovMap {
           const mk = L.marker(pos(e.position), { icon, height: this.heightOpt(e.position, e.top, e.bottom), riseOnHover: true });
           mk.bindTooltip(() => this.exitTooltip(e, kind), tip);
           mk.on('click', () => this.onExitClick?.(e, kind));
+          if (e.switches?.length) mk.on('mouseover', () => this.linkSwitches(e)).on('mouseout', () => this.groups.link.clearLayers());
           return mk;
         };
         if (kind !== 'scav') this.groups.pmc.addLayer(make());
@@ -620,8 +644,122 @@ export class TarkovMap {
         html: `<div class="mk-label" data-size="${size}" style="transform: translate(-50%,-50%) rotate(${lb.rotation || 0}deg)">${esc(this.tr(lb.text))}</div>` });
       this.groups.labels.addLayer(L.marker([lb.position[1], lb.position[0]], { icon, interactive: false, keyboard: false }));
     }
+    this.filled = new Set();
+    for (const k of SPOT_KEYS) { this.groups[k].clearLayers(); if (this.layersOn[k]) this.fillSpots(k); }
     this.scaleLabels();
     this.applyFloorToMarkers();
+  }
+
+  // ---------- контейнеры, мины, снайперы, рубильники, пулемёты, БТР ----------
+  spotCount(key) {
+    const s = this.mapData?.spots;
+    if (!s) return null;
+    if (key.startsWith('c-')) return Object.values(s.containers[key.slice(2)] || {}).reduce((n, p) => n + p.length, 0);
+    return s[key]?.length ?? null;
+  }
+
+  fillSpots(key) {
+    const s = this.mapData?.spots;
+    if (!s || !SPOT_KEYS.includes(key) || this.filled.has(key)) return;
+    this.filled.add(key);
+    const g = this.groups[key], color = SPOT_COLOR[key];
+    const tt = { className: 'tt', direction: 'top', offset: [0, -8] };
+    const at = (p) => (Array.isArray(p) ? { x: p[0], y: p[1], z: p[2] } : p);
+    const pin = (p, name) => g.addLayer(L.marker(pos(at(p)), { height: this.heightOpt(at(p)),
+      icon: L.divIcon({ className: 'mk', iconSize: [20, 20], iconAnchor: [10, 10], html: `<div class="mk-i" style="--c:${color}">${SPOT_ICON[key]}</div>` }) }).bindTooltip(esc(name), tt));
+    if (key === 'mines') {
+      for (const o of s.mines) g.addLayer(L.polygon(o.map((p) => pos(at(p))), { color, weight: 1.5, fillOpacity: 0.28, dashArray: '5 4' }).bindTooltip('Мины', { ...tt, sticky: true }));
+    } else if (key === 'snipers') for (const p of s.snipers) pin(p, 'Снайпер');
+    else if (key === 'switches') {
+      for (const w of s.switches) {
+        const opens = (this.mapData.extracts || []).filter((e) => e.switches?.includes(w.id)).map((e) => e.name);
+        pin(w.position, w.name + (opens.length ? ` → ${[...new Set(opens)].join(', ')}` : ''));
+      }
+    } else if (key === 'guns' || key === 'btr') for (const x of s[key]) pin(x.position, key === 'btr' ? `Остановка БТР: ${x.name}` : x.name);
+    else {
+      for (const [name, pts] of Object.entries(s.containers[key.slice(2)] || {})) {
+        for (const p of pts) {
+          if (SPOT_ICON[key]) pin(p, name);
+          // контейнеров на карте до тысячи — кружки SVG, а не отдельные элементы
+          else g.addLayer(L.circleMarker(pos(at(p)), { spot: true, radius: 4.5, color: '#10110F', weight: 1, fillColor: color, fillOpacity: 0.9, height: this.heightOpt(at(p)) }).bindTooltip(esc(name), tt));
+        }
+      }
+    }
+  }
+
+  // пунктир от выхода к его рубильнику
+  linkSwitches(e) {
+    this.groups.link.clearLayers();
+    for (const id of e.switches) {
+      const w = this.mapData?.spots?.switches.find((s) => s.id === id);
+      if (!w || !e.position) continue;
+      this.groups.link.addLayer(L.polyline([pos(e.position), pos(w.position)], { color: '#E8E5DA', weight: 1.5, dashArray: '6 5', opacity: 0.8, interactive: false }));
+      this.groups.link.addLayer(L.marker(pos(w.position), { interactive: false, icon: L.divIcon({ className: 'mk', iconSize: [20, 20], iconAnchor: [10, 10], html: `<div class="mk-i" style="--c:${SPOT_COLOR.switches}">${SPOT_ICON.switches}<span class="mk-xl">${esc(w.name)}</span></div>` }) }));
+    }
+  }
+
+  // ---------- лут: предмет на месте, где он появляется ----------
+  drawLoot(points) {
+    this.lootPoints = points;
+    this.renderLoot();
+  }
+
+  // соседние места на экране сливаются в одну метку с «+N», при приближении расходятся
+  renderLoot() {
+    if (!this.map) return;
+    this.groups.loot.clearLayers();
+    const z = this.map.getZoom();
+    const near = 26;
+    const groups = [];
+    for (const p of this.lootPoints || []) {
+      const at = this.map.project(pos(p.position), z);
+      // при выбранном этаже разные этажи не смешиваем
+      const g = groups.find((q) => Math.abs(q.at.x - at.x) < near && Math.abs(q.at.y - at.y) < near && (!this.floor || Math.abs(q.p.position.y - p.position.y) < 2.5));
+      if (g) g.list.push(p); else groups.push({ at, p, list: [p] });
+    }
+    for (const { p, list } of groups) {
+      const lines = new Map();
+      for (const q of list) for (const l of q.lines) { const c = lines.get(l.name); if (c) c.n++; else lines.set(l.name, { ...l, n: 1 }); }
+      const all = [...lines.values()];
+      const need = list.some((q) => q.need), sel = list.some((q) => q.sel);
+      const icon = L.divIcon({ className: 'mk', iconSize: [28, 28], iconAnchor: [14, 14],
+        html: `<div class="mk-loot${need ? ' need' : ''}${sel ? ' sel' : ''}"><img src="${esc(p.icon || '')}" alt="">${all.length > 1 ? `<b>+${all.length - 1}</b>` : ''}</div>` });
+      const tipHtml = all.slice(0, 6).map((l) => `<b>${esc(l.name)}</b>${l.n > 1 ? ` · мест: ${l.n}` : ''}${l.price ? ` · ${Math.round(l.price).toLocaleString('ru-RU')} ₽` : ''}${l.why ? `<br><i>${esc(l.why)}</i>` : ''}`).join('<br>')
+        + (all.length > 6 ? `<br>и ещё ${all.length - 6}` : '')
+        + (list.length === 1 && p.others.length ? `<br><small>Здесь же бывает: ${esc(p.others.join(', '))}${p.othersMore ? ` и ещё ${p.othersMore}` : ''}</small>` : '');
+      this.groups.loot.addLayer(L.marker(pos(p.position), { icon, height: this.heightOpt(p.position), zIndexOffset: sel ? 200 : -100 })
+        .bindTooltip(tipHtml, { className: 'tt tt-l', direction: 'top', offset: [0, -14] })
+        // стопка раскрывается приближением, одно место — карточкой предмета
+        .on('click', () => (list.length > 1 && z < this.map.getMaxZoom() ? this.map.flyTo(pos(p.position), Math.min(this.map.getMaxZoom(), z + 1.5), { duration: 0.4 }) : this.onLootClick?.(p.id))));
+    }
+    this.applyFloorToMarkers();
+  }
+
+  // показать сразу все точки (места предмета)
+  fitPoints(pts) {
+    if (!this.map || !pts.length || !this.map.getSize().x) return;
+    if (pts.length === 1) { this.focusPoint(pts[0]); return; }
+    this.map.flyToBounds(L.latLngBounds(pts.map(pos)).pad(0.15), { duration: 0.6, paddingTopLeft: [330, 130], paddingBottomRight: [400, 80], maxZoom: this.def.maxZoom });
+  }
+
+  // ---------- свои метки ----------
+  drawMarks(marks) {
+    if (!this.map) return;
+    this.groups.marks.clearLayers();
+    for (const m of marks) {
+      const icon = L.divIcon({ className: 'mk', iconSize: [24, 24], iconAnchor: [12, 23], popupAnchor: [0, -20], html: `<div class="mk-m" style="--c:${SPOT_COLOR.marks}">${SPOT_ICON.marks}<span class="mk-xl">${esc(m.text)}</span></div>` });
+      this.groups.marks.addLayer(L.marker([m.z, m.x], { icon, riseOnHover: true })
+        .bindPopup(`<div class="pop-title">${esc(m.text || 'Моя метка')}</div><div class="btnrow"><button class="btn sm danger" data-act="markDel" data-id="${esc(m.id)}">Удалить метку</button></div>`));
+    }
+  }
+
+  askMark(p) {
+    L.popup({ className: 'pop-mark' }).setLatLng([p.z, p.x])
+      .setContent(`<div class="pop-title">Своя метка</div><input class="field" id="markText" maxlength="60" placeholder="Например: тайник у забора"><div class="btnrow"><button class="btn sm accent" data-act="markAdd" data-x="${p.x}" data-z="${p.z}">Поставить</button></div>`)
+      .openOn(this.map);
+    const inp = document.getElementById('markText');
+    inp?.focus();
+    inp?.addEventListener('keydown', (e) => { if (e.key === 'Enter') document.querySelector('.pop-mark [data-act="markAdd"]')?.click(); });
   }
 
   drawLocks(locks, keyInfo) {
@@ -682,7 +820,7 @@ export class TarkovMap {
       const state = p.avail ? 'avail' : p.done ? 'done' : p.tracked ? 'tracked' : 'active';
       // булавка: остриё — точно в месте условия
       const icon = L.divIcon({ className: 'mk', iconSize: [38, 48], iconAnchor: [19, 47], popupAnchor: [0, -44], tooltipAnchor: [14, -26], html: questPin(state, p.n, p.type, p.icon, p.title) });
-      const mk = L.marker(pos(p.position), { icon, height: h, riseOnHover: true, zIndexOffset: p.tracked ? 500 : 0 });
+      const mk = L.marker(pos(p.position), { icon, height: h, riseOnHover: true, z0: p.tracked ? 500 : 0, zIndexOffset: p.tracked ? 500 : 0 });
       mk.bindTooltip(() => this.questTooltip(p), { className: 'tt tt-q', direction: 'auto', offset: [14, 0], opacity: 1 });
       mk.bindPopup(() => this.questCard?.(p) || `<div class="pop-title">${esc(p.title)}</div><div class="pop-sub">${esc(p.sub)}</div><div>${esc(p.text)}</div>
         <div class="btnrow">${p.avail ? '<span class="tag st-available">можно взять</span>' : `<button class="btn sm" data-act="toggleObj" data-id="${esc(p.objectiveId)}">${p.done ? 'Снять отметку' : 'Выполнено'}</button>`}
@@ -700,7 +838,7 @@ export class TarkovMap {
 
   highlightTask(taskId) {
     if (this.hl === taskId || !this.map) return;
-    if (this.hl) for (const m of this.taskMarkers.get(this.hl) || []) { m.getElement()?.querySelector('.mq')?.classList.remove('hl'); m.setZIndexOffset(0); }
+    if (this.hl) for (const m of this.taskMarkers.get(this.hl) || []) { m.getElement()?.querySelector('.mq')?.classList.remove('hl'); m.setZIndexOffset(m.options.z0 || 0); }
     this.hl = taskId && this.taskMarkers.has(taskId) ? taskId : null;
     this.el.classList.toggle('hovering', !!this.hl);
     if (this.hl) for (const m of this.taskMarkers.get(this.hl)) { m.getElement()?.querySelector('.mq')?.classList.add('hl'); m.setZIndexOffset(2000); }
@@ -726,11 +864,13 @@ export class TarkovMap {
 
   fit() { if (this.map && this.def) this.map.flyToBounds(getBounds(this.def.bounds), { duration: 0.5 }); }
 
-  setPlayer(p) {
+  // trail — прошлые позиции этого рейда (по скриншотам)
+  setPlayer(p, trail = []) {
     this.me = p;
     if (!this.map || !this.groups.me) return;
     this.groups.me.clearLayers();
     if (!p) return;
+    if (trail.length > 1) this.groups.me.addLayer(L.polyline(trail.map(pos), { color: '#E05252', weight: 2, opacity: 0.7, dashArray: '3 5', interactive: false }));
     let rot = this.def.coordinateRotation || 0;
     if (rot === 90 || rot === 270) rot += 180;
     const deg = (p.yaw ?? 0) + rot;

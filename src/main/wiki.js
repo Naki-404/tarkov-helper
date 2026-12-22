@@ -117,6 +117,34 @@ function parseMapPage(html) {
   return { extracts: read(section('Extractions')), transits: read(section('Transits')) };
 }
 
+// Страница предмета: раздел «Location / Key Location» разбит по картам — где лежит и фото этих мест.
+function parseItemPage(html) {
+  const a = html.search(/<h2[^>]*>\s*<span[^>]*id="(?:Key_)?(?:Spawn_)?Locations?"/);
+  if (a < 0) return { general: [], maps: {} };
+  const b = html.indexOf('<h2', a + 4);
+  const parts = html.slice(a, b < 0 ? html.length : b).split(/(?=<h3)/);
+  const imagesOf = (sec) => {
+    const out = [];
+    for (const m of sec.matchAll(/<a href="(https:\/\/static\.wikia\.nocookie\.net\/[^"]+)"[^>]*class="mw-file-description[\s\S]*?<img[^>]+?(?:data-src|src)="([^"]+)"/g)) {
+      const full = decode(m[1]), thumb = decode(m[2]);
+      if (!IMG_HOST.test(full) || out.some((x) => x.full === full)) continue;
+      const cap = /<div class="gallerytext">([\s\S]*?)<\/div>/.exec(sec.slice(m.index, m.index + 3000))?.[1];
+      const img = { full, thumb: IMG_HOST.test(thumb) ? thumb : full, caption: text(cap || '') };
+      if (!isMapImage(img)) out.push(img);
+    }
+    return out;
+  };
+  // пункты списка без галерей: их <li> — это картинки
+  const textsOf = (sec) => [...sec.replace(/<ul class="gallery[\s\S]*?<\/ul>/g, '').matchAll(/<li(?![^>]*gallerybox)[^>]*>([\s\S]*?)<\/li>/g)].map((m) => text(m[1])).filter((t) => t.length > 2);
+  const maps = {};
+  for (const p of parts.slice(1)) {
+    const id = /id="([^"]+)"/.exec(p)?.[1] || '';
+    const key = MAP_KEYS.find(([, re]) => re.test(id.replace(/_/g, ' ')))?.[0];
+    if (key) maps[key] = { texts: textsOf(p).slice(0, 20), images: imagesOf(p).slice(0, 20) };
+  }
+  return { general: textsOf(parts[0]).slice(0, 14), maps };
+}
+
 class Wiki {
   constructor(cacheDir) {
     this.dir = path.join(cacheDir, 'wiki');
@@ -161,6 +189,35 @@ class Wiki {
         return d;
       } catch (e) {
         try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return { id: map.id, extracts: [], transits: [], error: e.message }; }
+      } finally { clearTimeout(timer); this.inflight.delete(key); }
+    })();
+    this.inflight.set(key, p);
+    return p;
+  }
+
+  // где лежит предмет: item — { id, link }
+  getItem(item) {
+    const f = path.join(this.dir, 'item-' + item.id + '.json');
+    const read = () => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
+    const old = read();
+    if (old && Date.now() - old.ts < TTL) return Promise.resolve(old);
+    const key = 'item-' + item.id;
+    if (this.inflight.has(key)) return this.inflight.get(key);
+    const p = (async () => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 20000);
+      try {
+        const title = pageTitle(item.link);
+        if (!title) return { id: item.id, general: [], maps: {} };
+        const url = `${API}?action=parse&page=${encodeURIComponent(title)}&prop=text&redirects=1&format=json&formatversion=2`;
+        const res = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': UA } });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const d = { id: item.id, url: item.link, ...parseItemPage((await res.json())?.parse?.text || ''), ts: Date.now() };
+        fs.mkdirSync(this.dir, { recursive: true });
+        fs.writeFileSync(f, JSON.stringify(d));
+        return d;
+      } catch (e) {
+        return old || { id: item.id, general: [], maps: {}, error: e.message };
       } finally { clearTimeout(timer); this.inflight.delete(key); }
     })();
     this.inflight.set(key, p);
@@ -213,4 +270,4 @@ class Wiki {
   }
 }
 
-module.exports = { Wiki, parse, parseMapPage, isMapImage, pageTitle, mapOfImage };
+module.exports = { Wiki, parse, parseMapPage, parseItemPage, isMapImage, pageTitle, mapOfImage };
